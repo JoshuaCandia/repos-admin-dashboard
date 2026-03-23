@@ -1,7 +1,4 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-
-const execFileAsync = promisify(execFile);
+import { spawn } from 'child_process';
 
 export interface AnalysisMessage {
   role: 'user' | 'assistant';
@@ -28,49 +25,69 @@ function buildPrompt(request: AnalysisRequest): string {
   return parts.join('\n\n');
 }
 
+function spawnClaude(args: string[]): ReturnType<typeof spawn> {
+  return spawn(
+    'npx',
+    ['@anthropic-ai/claude-code', ...args],
+    {
+      shell: true,
+      env: { ...process.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  );
+}
+
 export async function analyze(request: AnalysisRequest): Promise<string> {
   const prompt = buildPrompt(request);
 
-  const { stdout } = await execFileAsync(
-    'npx',
-    [
-      '@anthropic-ai/claude-code',
+  return new Promise((resolve, reject) => {
+    const child = spawnClaude([
       '--print',
       '--output-format', 'text',
       '--max-turns', '1',
-      prompt,
-    ],
-    {
-      timeout: 120_000,
-      maxBuffer: 10 * 1024 * 1024,
-      shell: true,
-      env: { ...process.env },
-    },
-  );
+      '-',
+    ]);
 
-  return stdout.trim();
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout!.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr!.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    child.on('close', (code) => {
+      if (code !== 0 && !stdout.trim()) {
+        reject(new Error(`Claude CLI exited with code ${code}: ${stderr}`));
+      } else {
+        resolve(stdout.trim());
+      }
+    });
+
+    child.on('error', reject);
+
+    child.stdin!.write(prompt);
+    child.stdin!.end();
+  });
 }
 
 export async function* analyzeStream(
   request: AnalysisRequest,
 ): AsyncGenerator<string> {
-  const { spawn } = await import('child_process');
   const prompt = buildPrompt(request);
 
-  const child = spawn(
-    'npx',
-    [
-      '@anthropic-ai/claude-code',
-      '--print',
-      '--output-format', 'stream-json',
-      '--max-turns', '1',
-      prompt,
-    ],
-    {
-      shell: true,
-      env: { ...process.env },
-    },
-  );
+  const child = spawnClaude([
+    '--print',
+    '--output-format', 'stream-json',
+    '--max-turns', '1',
+    '-',
+  ]);
+
+  child.stdin!.write(prompt);
+  child.stdin!.end();
 
   let buffer = '';
 
